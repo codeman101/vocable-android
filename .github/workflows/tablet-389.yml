@@ -1,0 +1,42 @@
+name: General phrase tablet regression
+on:
+  push:
+    branches: ['feature/389/tablet-retest']
+permissions:
+  contents: read
+jobs:
+  tablet:
+    if: github.repository == 'codeman101/vocable-android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build unmodified app and test APKs without cloud services
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          ./gradlew --no-daemon -PUSE_HEAD_TRACKING=false -x :app:processDebugGoogleServices :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Create Android 12 tablet emulator
+        run: |
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sudo setfacl -m u:"$USER":rw /dev/kvm
+          image='system-images;android-31;default;x86_64'
+          sdkmanager --install "$image"
+          echo no | avdmanager create avd -n tab -k "$image"
+          printf 'hw.lcd.width=1200\nhw.lcd.height=1920\nhw.lcd.density=240\nhw.ramSize=3072\n' >> "$HOME/.android/avd/tab.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -avd tab -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics > /tmp/emulator.log 2>&1 &
+          timeout 220 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || { tail -35 /tmp/emulator.log; exit 1; }
+      - name: Run only the General regression
+        run: |
+          adb shell getprop ro.build.version.release
+          adb shell wm size
+          adb shell wm density
+          adb shell input keyevent 82
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$scale" 0; done
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell dumpsys package com.willowtree.vocable.debug | grep versionName
+          adb shell am instrument -w -e class com.willowtree.vocable.tests.Tablet389Test com.willowtree.vocable.debug.test/com.willowtree.vocable.utility.VocableTestRunner | tee /tmp/result
+          adb logcat -d -s Tablet389:I AndroidRuntime:E
+          grep -F 'OK (1 test)' /tmp/result
