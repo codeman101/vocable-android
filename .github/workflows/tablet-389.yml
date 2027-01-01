@@ -13,6 +13,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Restore dependencies for the pinned project
+        id: deps
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          key: h3-ubuntu24-jdk17-b7ced56-v1
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2/files-2.1
       - name: Build unmodified app and test APKs without cloud services
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
@@ -21,6 +29,14 @@ jobs:
           {"project_info":{"project_number":"123456789000","project_id":"demo-vocable-offline"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789000:android:1111111111111111","android_client_info":{"package_name":"com.willowtree.vocable.debug"}},"api_key":[{"current_key":"offline-placeholder"}]}],"configuration_version":"1"}
           STUB
           ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx4g -PUSE_HEAD_TRACKING=false :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Save public dependencies only
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          key: h3-ubuntu24-jdk17-b7ced56-v1
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2/files-2.1
       - name: Create Android 12 tablet emulator
         run: |
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
@@ -28,16 +44,24 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           image='system-images;android-31;default;x86_64'
           sdkmanager --install "$image"
-          echo no | avdmanager create avd -n tab -k "$image"
-          sed -i -E '/^(hw.lcd.(width|height|density)|hw.ramSize) *=/d' "$HOME/.android/avd/tab.avd/config.ini"
-          printf 'hw.lcd.width=1200\nhw.lcd.height=1920\nhw.lcd.density=240\nhw.ramSize=3072\n' >> "$HOME/.android/avd/tab.avd/config.ini"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n tab -k "$image" -p "$ANDROID_AVD_HOME/tab.avd"
+          avdmanager list avd
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          if [ -f "$ANDROID_AVD_HOME/tab.avd/config.ini" ]; then
+          sed -i -E '/^(hw.lcd.(width|height|density)|hw.ramSize) *=/d' "$ANDROID_AVD_HOME/tab.avd/config.ini"
+          printf 'hw.lcd.width=1200\nhw.lcd.height=1920\nhw.lcd.density=240\nhw.ramSize=3072\n' >> "$ANDROID_AVD_HOME/tab.avd/config.ini"
+          fi
           "$ANDROID_HOME/emulator/emulator" -avd tab -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -no-snapshot-save > /tmp/emulator.log 2>&1 &
-          timeout 220 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || { tail -35 /tmp/emulator.log; exit 1; }
+          export emulator_pid=$!
+          timeout 220 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do kill -0 "$emulator_pid" || exit 1; sleep 3; done' || { tail -35 /tmp/emulator.log; exit 1; }
       - name: Run only the General regression
         run: |
           adb shell getprop ro.build.version.release
-          adb shell svc wifi disable
-          adb shell svc data disable
+          adb shell cmd connectivity airplane-mode enable || true
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
           adb shell wm size 1200x1920
           adb shell wm density 240
           adb shell wm size
@@ -47,6 +71,7 @@ jobs:
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell dumpsys package com.willowtree.vocable.debug | grep versionName
+          adb shell pm list instrumentation
           adb shell am instrument -w -e class com.willowtree.vocable.tests.Tablet389Test com.willowtree.vocable.debug.test/com.willowtree.vocable.utility.VocableTestRunner | tee /tmp/result
           adb logcat -d -s Tablet389:I AndroidRuntime:E
           grep -F 'OK (1 test)' /tmp/result
