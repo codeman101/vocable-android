@@ -16,20 +16,30 @@ jobs:
       - name: Build unmodified app and test APKs without cloud services
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          ./gradlew --no-daemon -PUSE_HEAD_TRACKING=false -x :app:processDebugGoogleServices :app:assembleDebug :app:assembleDebugAndroidTest
+          # Use a temporary placeholder like upstream work log #698. No usable credentials.
+          cat > app/google-services.json <<'STUB'
+          {"project_info":{"project_number":"123456789000","project_id":"demo-vocable-offline"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789000:android:1111111111111111","android_client_info":{"package_name":"com.willowtree.vocable.debug"}},"api_key":[{"current_key":"offline-placeholder"}]}],"configuration_version":"1"}
+          STUB
+          ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx4g -PUSE_HEAD_TRACKING=false :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Create Android 12 tablet emulator
         run: |
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          sudo setfacl -m u:"$USER":rw /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           image='system-images;android-31;default;x86_64'
           sdkmanager --install "$image"
           echo no | avdmanager create avd -n tab -k "$image"
+          sed -i -E '/^(hw.lcd.(width|height|density)|hw.ramSize) *=/d' "$HOME/.android/avd/tab.avd/config.ini"
           printf 'hw.lcd.width=1200\nhw.lcd.height=1920\nhw.lcd.density=240\nhw.ramSize=3072\n' >> "$HOME/.android/avd/tab.avd/config.ini"
-          "$ANDROID_HOME/emulator/emulator" -avd tab -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics > /tmp/emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd tab -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -no-snapshot-save > /tmp/emulator.log 2>&1 &
           timeout 220 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || { tail -35 /tmp/emulator.log; exit 1; }
       - name: Run only the General regression
         run: |
           adb shell getprop ro.build.version.release
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell wm size 1200x1920
+          adb shell wm density 240
           adb shell wm size
           adb shell wm density
           adb shell input keyevent 82
